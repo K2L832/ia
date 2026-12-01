@@ -44,14 +44,12 @@ function buildContents(history) {
     }));
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function callGeminiOnce(apiKey, model, history) {
+async function callGeminiDirect(apiKey, model, history) {
     const cleanModel = String(model || 'gemini-3.8-flash').replace(/^models\//, '').trim();
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45000);
+    const timeout = setTimeout(() => controller.abort(), 12000);
 
     try {
         const res = await fetch(endpoint, {
@@ -59,12 +57,12 @@ async function callGeminiOnce(apiKey, model, history) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 systemInstruction: {
-                    parts: [{ text: `${SYSTEM_PROMPT}\nRéponds de façon directe, naturelle et rapide.` }]
+                    parts: [{ text: `${SYSTEM_PROMPT}\nSois bref, clair et direct.` }]
                 },
                 contents: buildContents(history),
                 generationConfig: {
-                    temperature: 0.65,
-                    maxOutputTokens: 600
+                    temperature: 0.6,
+                    maxOutputTokens: 400
                 }
             }),
             signal: controller.signal
@@ -79,10 +77,8 @@ async function callGeminiOnce(apiKey, model, history) {
         }
 
         if (!res.ok) {
-            const msg = data?.error?.message || rawText.slice(0, 240) || 'Réponse vide';
-            const err = new Error(`HTTP ${res.status} (${cleanModel}) : ${msg}`);
-            err.status = res.status;
-            throw err;
+            const msg = data?.error?.message || rawText.slice(0, 200) || 'Réponse vide';
+            throw new Error(`HTTP ${res.status} (${cleanModel}) : ${msg}`);
         }
 
         const reply = data?.candidates?.[0]?.content?.parts
@@ -100,26 +96,9 @@ async function callGeminiOnce(apiKey, model, history) {
     }
 }
 
-async function callGeminiWithRetry(apiKey, model, history) {
-    let lastErr = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-            return await callGeminiOnce(apiKey, model, history);
-        } catch (err) {
-            lastErr = err;
-            if (err.status === 503 || err.status === 429) {
-                await sleep(1200 * (attempt + 1));
-                continue;
-            }
-            throw err;
-        }
-    }
-    throw lastErr;
-}
-
 async function generateReply(channelId, userId, userText) {
     if (!AI_API_KEY) {
-        return 'Clé API manquante : ajoute `AI_API_KEY` dans tes variables Render.';
+        return 'Clé API manquante (`AI_API_KEY`).';
     }
 
     const session = getOrCreateSession(channelId, userId);
@@ -129,30 +108,19 @@ async function generateReply(channelId, userId, userText) {
         session.messages = session.messages.slice(-MAX_HISTORY_TURNS * 2);
     }
 
-    const primaryModel = String(AI_MODEL || 'gemini-3.8-flash').trim();
-    const candidates = [...new Set([primaryModel, 'gemini-2.5-flash'].filter(Boolean))];
-
-    let lastError = null;
-    for (const modelName of candidates) {
-        try {
-            const reply = await callGeminiWithRetry(AI_API_KEY, modelName, session.messages);
-            session.messages.push({ role: 'assistant', content: reply });
-            session.updatedAt = Date.now();
-            return reply;
-        } catch (err) {
-            lastError = err;
-            if (err.status !== 503 && err.status !== 429 && err.status !== 404) {
-                break;
-            }
+    try {
+        const reply = await callGeminiDirect(AI_API_KEY, AI_MODEL, session.messages);
+        session.messages.push({ role: 'assistant', content: reply });
+        session.updatedAt = Date.now();
+        return reply;
+    } catch (err) {
+        session.messages.pop();
+        console.error('[AI] Erreur génération :', err.message);
+        if (err.name === 'AbortError') {
+            return 'Temps dépassé (12s), réessaie.';
         }
+        return `Erreur IA : ${err.message}`;
     }
-
-    session.messages.pop();
-    console.error('[AI] Erreur génération :', lastError?.message);
-    if (lastError?.name === 'AbortError') {
-        return 'La réponse a pris trop de temps côté API, réessaie dans quelques secondes.';
-    }
-    return `Erreur IA : ${lastError?.message || 'Service temporairement indisponible.'}`;
 }
 
 module.exports = {
