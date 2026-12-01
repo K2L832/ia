@@ -45,7 +45,8 @@ function buildContents(history) {
 }
 
 async function callGeminiNative(apiKey, model, history) {
-    const cleanModel = String(model || 'gemini-2.5-flash').replace(/^models\//, '').trim();
+    const modelsToTry = [...new Set([AI_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(Boolean))];
+
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const controller = new AbortController();
