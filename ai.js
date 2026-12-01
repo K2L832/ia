@@ -44,12 +44,12 @@ function buildContents(history) {
     }));
 }
 
-async function callGeminiNative(apiKey, model, history) {
+async function callGeminiFast(apiKey, model, history) {
     const cleanModel = String(model || 'gemini-3.8-flash').replace(/^models\//, '').trim();
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
+    const timeout = setTimeout(() => controller.abort(), 60000);
 
     try {
         const res = await fetch(endpoint, {
@@ -57,11 +57,12 @@ async function callGeminiNative(apiKey, model, history) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 systemInstruction: {
-                    parts: [{ text: SYSTEM_PROMPT }]
+                    parts: [{ text: `${SYSTEM_PROMPT}\nRéponds de façon directe, naturelle et rapide.` }]
                 },
                 contents: buildContents(history),
                 generationConfig: {
-                    temperature: 0.65
+                    temperature: 0.65,
+                    maxOutputTokens: 600
                 }
             }),
             signal: controller.signal
@@ -77,9 +78,7 @@ async function callGeminiNative(apiKey, model, history) {
 
         if (!res.ok) {
             const msg = data?.error?.message || rawText.slice(0, 240) || 'Réponse vide';
-            const err = new Error(`HTTP ${res.status} (${cleanModel}) : ${msg}`);
-            err.status = res.status;
-            throw err;
+            throw new Error(`HTTP ${res.status} (${cleanModel}) : ${msg}`);
         }
 
         const reply = data?.candidates?.[0]?.content?.parts
@@ -109,28 +108,19 @@ async function generateReply(channelId, userId, userText) {
         session.messages = session.messages.slice(-MAX_HISTORY_TURNS * 2);
     }
 
-    const modelsToTry = [...new Set([AI_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(Boolean))];
-    let lastError = null;
-
-    for (const modelName of modelsToTry) {
-        try {
-            const reply = await callGeminiNative(AI_API_KEY, modelName, session.messages);
-            session.messages.push({ role: 'assistant', content: reply });
-            session.updatedAt = Date.now();
-            return reply;
-        } catch (err) {
-            lastError = err;
-            if (err.status !== 404) {
-                session.messages.pop();
-                console.error('[AI] Erreur génération :', err.message);
-                return `Erreur IA : ${err.message}`;
-            }
+    try {
+        const reply = await callGeminiFast(AI_API_KEY, AI_MODEL, session.messages);
+        session.messages.push({ role: 'assistant', content: reply });
+        session.updatedAt = Date.now();
+        return reply;
+    } catch (err) {
+        session.messages.pop();
+        console.error('[AI] Erreur génération :', err.message);
+        if (err.name === 'AbortError') {
+            return 'La réponse a pris trop de temps côté API, réessaie dans quelques secondes.';
         }
+        return `Erreur IA : ${err.message}`;
     }
-
-    session.messages.pop();
-    console.error('[AI] Erreur génération :', lastError?.message);
-    return `Erreur IA : ${lastError?.message || 'Aucun modèle disponible.'}`;
 }
 
 module.exports = {
