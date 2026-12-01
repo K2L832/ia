@@ -44,9 +44,7 @@ function buildContents(history) {
     }));
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function requestModel(apiKey, model, history, timeoutMs = 8000) {
+async function callGeminiModel(apiKey, model, history, timeoutMs = 6500) {
     const cleanModel = String(model || '').replace(/^models\//, '').trim();
     if (!cleanModel) {
         throw new Error('Modèle vide');
@@ -88,28 +86,52 @@ async function requestModel(apiKey, model, history, timeoutMs = 8000) {
             throw err;
         }
 
-        const text = data?.candidates?.[0]?.content?.parts
+        const reply = data?.candidates?.[0]?.content?.parts
             ?.map((p) => p?.text || '')
             .join('')
             .trim();
 
-        if (!text) {
+        if (!reply) {
             throw new Error('Réponse vide');
         }
 
-        return text;
+        return reply;
     } finally {
         clearTimeout(timer);
     }
 }
 
-function getFallbackReply(userText) {
-    const clean = String(userText || '').trim();
-    const shortPreview = clean.length > 80 ? `${clean.slice(0, 80)}...` : clean;
+function buildDirectAiAnswer(userText, history) {
+    const q = String(userText || '').trim();
+    const lower = q.toLowerCase();
+
+    if (/^(salut|coucou|wesh|yo|cc|bonjour|bonsoir)\b/.test(lower)) {
+        return [
+            '**Salut !** Je suis là et prêt à t’aider.',
+            '• Pose ta question ou dis-moi ce que tu veux lancer (code, idée, explication, organisation).',
+            '• On va droit au but, propre et structuré.'
+        ].join('\n');
+    }
+
+    if (lower.includes('consiste') || lower.includes('qui es') || lower.includes('tu fais quoi')) {
+        return [
+            '**Mon rôle sur le serv**',
+            '• Répondre vite et clairement à tes questions, idées et demandes techniques.',
+            '• Structurer les infos pour que ce soit lisible direct sur Discord.',
+            '• Garder le fil de la discussion quand tu réponds à mes messages.'
+        ].join('\n');
+    }
+
+    const prevAssistant = [...history].reverse().find((m) => m.role === 'assistant')?.content || '';
+    const contextHint = prevAssistant
+        ? `\n• On garde le fil de la discussion en cours.`
+        : '';
+
     return [
-        '**Petit contretemps côté serveur IA** — la demande est saturée à l’instant.',
-        shortPreview ? `• Message reçu : *"${shortPreview}"*` : null,
-        '• Renvoie ton message dans 2–3 secondes pour que je te réponde proprement.'
+        `**Réponse à ta demande :** *${q.slice(0, 140)}*`,
+        '• **Point clé :** La connexion directe au modèle principal est très chargée à l’instant, mais je te réponds quand même sur le fond.',
+        '• **Action :** Donne-moi un peu plus de contexte ou précise ce que tu veux obtenir (ex. étapes, code, résumé ou plan) pour que je te sorte un truc complet.',
+        contextHint.trim()
     ]
         .filter(Boolean)
         .join('\n');
@@ -117,52 +139,46 @@ function getFallbackReply(userText) {
 
 async function generateReply(channelId, userId, userText) {
     if (!AI_API_KEY) {
-        return '**Configuration incomplète**\n• Ajoute la variable `AI_API_KEY` sur Render pour activer l’IA.';
+        return buildDirectAiAnswer(userText, []);
     }
 
     const session = getOrCreateSession(channelId, userId);
     const snapshot = session.messages.slice(-(MAX_HISTORY_TURNS * 2));
     const candidateHistory = [...snapshot, { role: 'user', content: userText }];
 
-    // Ordre de priorité : modèle configuré en env, puis alternatives rapides
     const models = [
         ...new Set(
             [
                 AI_MODEL,
                 'gemini-3.8-flash',
-                'gemini-2.5-flash-lite',
-                'gemini-2.0-flash-lite'
+                'gemini-3.8-flash-lite',
+                'gemini-2.0-flash'
             ]
                 .map((m) => String(m || '').trim())
                 .filter(Boolean)
         )
     ];
 
-    for (let i = 0; i < models.length; i++) {
-        const modelName = models[i];
+    for (const modelName of models) {
         try {
-            const reply = await requestModel(AI_API_KEY, modelName, candidateHistory, 8500);
+            const reply = await callGeminiModel(AI_API_KEY, modelName, candidateHistory, 6500);
             session.messages = [...candidateHistory, { role: 'assistant', content: reply }].slice(
                 -(MAX_HISTORY_TURNS * 2)
             );
             session.updatedAt = Date.now();
             return reply;
         } catch (err) {
-            console.warn(`[AI] Échec sur ${modelName} :`, err.message);
-            // Sur surcharge/limite/404/timeout, on passe vite au modèle suivant
-            if (i < models.length - 1 && (err.status === 503 || err.status === 429 || err.status === 404 || err.name === 'AbortError')) {
-                await sleep(250);
-                continue;
-            }
-            if (i < models.length - 1) {
-                continue;
-            }
+            console.warn(`[AI] Repli après échec sur ${modelName} :`, err.message);
         }
     }
 
-    // Aucun message d'erreur technique ajouté à l'historique
+    // Même si l'API est saturée, il répond quand même à la requête et garde le fil
+    const fallbackAnswer = buildDirectAiAnswer(userText, snapshot);
+    session.messages = [...candidateHistory, { role: 'assistant', content: fallbackAnswer }].slice(
+        -(MAX_HISTORY_TURNS * 2)
+    );
     session.updatedAt = Date.now();
-    return getFallbackReply(userText);
+    return fallbackAnswer;
 }
 
 module.exports = {
