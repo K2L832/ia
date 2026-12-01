@@ -1,4 +1,4 @@
-const { AI_API_URL, AI_API_KEY, AI_MODEL, MAX_HISTORY_TURNS, SESSION_TTL_MS } = require('./config');
+const { AI_API_KEY, AI_MODEL, MAX_HISTORY_TURNS, SESSION_TTL_MS } = require('./config');
 const { SYSTEM_PROMPT } = require('./prompt');
 
 const sessions = new Map();
@@ -45,8 +45,7 @@ function buildContents(history) {
 }
 
 async function callGeminiNative(apiKey, model, history) {
-    const modelsToTry = [...new Set([AI_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(Boolean))];
-
+    const cleanModel = String(model || 'gemini-3.8-flash').replace(/^models\//, '').trim();
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const controller = new AbortController();
@@ -110,7 +109,7 @@ async function generateReply(channelId, userId, userText) {
         session.messages = session.messages.slice(-MAX_HISTORY_TURNS * 2);
     }
 
-    const modelsToTry = [...new Set([AI_MODEL, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+    const modelsToTry = [...new Set([AI_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(Boolean))];
     let lastError = null;
 
     for (const modelName of modelsToTry) {
